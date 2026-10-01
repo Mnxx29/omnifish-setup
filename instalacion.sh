@@ -55,8 +55,8 @@ add-apt-repository multiverse -y 2>&1 | tee -a "$LOG" >/dev/null || true
 log "  → [2/3] Actualizando listas de paquetes de Ubuntu (apt update)... (esto puede demorar unos momentos)"
 apt update -y 2>&1 | tee -a "$LOG" | grep --line-buffered -E "Get:|Hit:|Ign:|Err:|Obteniendo|Leyendo" || true
 
-log "  → [3/3] Instalando utilidades base, Python PyQt6, UFW y VLC... (esto puede tomar 1 o 2 minutos)"
-apt install -y software-properties-common git curl wget gpg ca-certificates lsb-release net-tools libcanberra-gtk-module libcanberra-gtk3-module libgconf-2-4 vlc python3-pyqt6 ufw 2>&1 | tee -a "$LOG" | grep --line-buffered -E "upgraded|installed|removed|Desempaquetando|Configurando|^Err" || true
+log "  → [3/3] Instalando utilidades base, power-profiles-daemon, dconf-cli, UFW y VLC..."
+apt install -y software-properties-common git curl wget gpg ca-certificates lsb-release net-tools libcanberra-gtk-module libcanberra-gtk3-module libgconf-2-4 vlc power-profiles-daemon dconf-cli ufw 2>&1 | tee -a "$LOG" | grep --line-buffered -E "upgraded|installed|removed|Desempaquetando|Configurando|^Err" || true
 
 log "$OK FASE 0 completada."
 
@@ -234,62 +234,72 @@ apt clean 2>&1 | tee -a "$LOG"
 
 log "$OK FASE 3 completada."
 
-# ── FASE 4: Instalación y Configuración de Hikvision SADP GUI (Linux) ────────
+# ── FASE 4: Aplicar Tema Oscuro y Modo de Alto Rendimiento (Ubuntu 24.04 LTS) ──
 separador
-log "\n${INFO} FASE 4: Instalando Hikvision SADP GUI para Linux (Herramienta SADP Nativa)..."
+log "\n${INFO} FASE 4: Configurando Tema Oscuro y Modo de Alto Rendimiento..."
 
-SADP_DIR="/opt/hikvision-sadp-gui"
-SADP_REPO="https://github.com/Mnxx29/hikvision-sadp-gui-linux.git"
-LOCAL_SADP="$SCRIPT_DIR/programas/hikvision-sadp-gui-linux"
+log "  → [1/3] Configurando perfil del sistema dconf (Tema Oscuro + Rendimiento por defecto)..."
+mkdir -p /etc/dconf/db/local.d
+cat << 'EOF' > /etc/dconf/db/local.d/00-omnifish-settings
+[org/gnome/desktop/interface]
+color-scheme='prefer-dark'
+gtk-theme='Yaru-dark'
 
-log "  → [1/5] Obteniendo código fuente de Hikvision SADP GUI..."
-if [ -d "$SADP_DIR/.git" ]; then
-    log "        (Actualizando repositorio existente en $SADP_DIR...)"
-    git -C "$SADP_DIR" pull origin main 2>&1 | tee -a "$LOG" || true
-elif [ -d "$LOCAL_SADP" ]; then
-    log "        (Copiando desde pendrive/copia local en $LOCAL_SADP...)"
-    mkdir -p "$SADP_DIR"
-    cp -rf "$LOCAL_SADP"/* "$SADP_DIR/" 2>&1 | tee -a "$LOG" || true
+[org/gnome/desktop/power]
+power-profile-daemon-profile='performance'
+EOF
+
+if [ ! -f /etc/dconf/profile/user ]; then
+    mkdir -p /etc/dconf/profile
+    cat << 'EOF' > /etc/dconf/profile/user
+user-db:user
+system-db:local
+EOF
+fi
+
+dconf update 2>&1 | tee -a "$LOG" || true
+
+log "  → [2/3] Ajustando perfil de energía con power-profiles-daemon..."
+if command -v powerprofilesctl &>/dev/null; then
+    systemctl start power-profiles-daemon 2>/dev/null || true
+    if powerprofilesctl set performance 2>&1 | tee -a "$LOG"; then
+        log "  $OK Modo de Alto Rendimiento (performance) activado correctamente."
+    else
+        log "  $WARN No se pudo aplicar el perfil 'performance' en este modelo de CPU/controlador. Se mantendrá el perfil predeterminado."
+    fi
 else
-    log "        (Clonando repositorio desde GitHub: $SADP_REPO...)"
-    git clone "$SADP_REPO" "$SADP_DIR" 2>&1 | tee -a "$LOG" || true
+    log "  $WARN Herramienta powerprofilesctl no disponible."
 fi
 
-log "  → [2/5] Creando ejecutable global (/usr/local/bin/sadp-gui)..."
-cat << 'EOF' > /usr/local/bin/sadp-gui
-#!/bin/bash
-exec python3 /opt/hikvision-sadp-gui/gui_sadp.py "$@"
-EOF
-chmod +x /usr/local/bin/sadp-gui
-
-log "  → [3/5] Creando acceso directo en el menú de aplicaciones de Ubuntu..."
-cat << 'EOF' > /usr/share/applications/sadp-gui.desktop
-[Desktop Entry]
-Name=Hikvision SADP GUI
-Comment=Descubridor de Cámaras IP y Dispositivos Hikvision para Linux
-Exec=sadp-gui
-Icon=network-workgroup
-Terminal=false
-Type=Application
-Categories=Network;Utility;System;
-EOF
-chmod +x /usr/share/applications/sadp-gui.desktop
-
-log "  → [4/5] Configurando reglas del firewall UFW para puerto SADP (UDP 37020)..."
-if command -v ufw &>/dev/null; then
-    ufw allow 37020/udp 2>&1 | tee -a "$LOG" || true
-    ufw allow from any port 37020 proto udp 2>&1 | tee -a "$LOG" || true
-    ufw allow out proto udp to 224.0.0.0/4 2>&1 | tee -a "$LOG" || true
+log "  → [3/3] Aplicando tema oscuro a los usuarios del sistema..."
+TARGET_USERS=()
+if [ -n "$SUDO_USER" ] && [ "$SUDO_USER" != "root" ]; then
+    TARGET_USERS+=("$SUDO_USER")
 fi
 
-log "  → [5/5] Configurando parámetros del kernel para recepción en subredes múltiples..."
-cat << 'EOF' > /etc/sysctl.d/99-sadp.conf
-net.ipv4.conf.all.rp_filter=2
-net.ipv4.conf.default.rp_filter=2
-EOF
-sysctl -p /etc/sysctl.d/99-sadp.conf 2>&1 | tee -a "$LOG" || true
+for user_home in /home/*; do
+    if [ -d "$user_home" ]; then
+        u=$(basename "$user_home")
+        if id "$u" &>/dev/null && [[ ! " ${TARGET_USERS[*]} " =~ " ${u} " ]]; then
+            TARGET_USERS+=("$u")
+        fi
+    fi
+done
 
-log "$OK FASE 4 completada: Hikvision SADP GUI instalado y listo para usar con el comando 'sadp-gui'."
+for u in "${TARGET_USERS[@]}"; do
+    u_uid=$(id -u "$u" 2>/dev/null || echo "")
+    if [ -n "$u_uid" ]; then
+        bus_path="/run/user/$u_uid/bus"
+        if [ -S "$bus_path" ]; then
+            sudo -u "$u" DBUS_SESSION_BUS_ADDRESS="unix:path=$bus_path" gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark' 2>/dev/null || true
+            sudo -u "$u" DBUS_SESSION_BUS_ADDRESS="unix:path=$bus_path" gsettings set org.gnome.desktop.interface gtk-theme 'Yaru-dark' 2>/dev/null || true
+        fi
+        sudo -u "$u" dconf write /org/gnome/desktop/interface/color-scheme "'prefer-dark'" 2>/dev/null || true
+        sudo -u "$u" dconf write /org/gnome/desktop/interface/gtk-theme "'Yaru-dark'" 2>/dev/null || true
+    fi
+done
+
+log "$OK FASE 4 completada: Tema Oscuro y Modo de Alto Rendimiento aplicados."
 
 # ── FASE 5: Desactivar Wayland (Crítico para Ubuntu 24.04 y Soporte Remoto) ───
 separador
@@ -340,12 +350,8 @@ for i in "${!PROGRAMAS[@]}"; do
     fi
 done
 
-log "  → Comprobando estado de Hikvision SADP GUI..."
-if [ -f "/usr/local/bin/sadp-gui" ] && [ -d "/opt/hikvision-sadp-gui" ]; then
-    log "  $OK Hikvision SADP GUI (comando 'sadp-gui') instalado y configurado"
-else
-    log "  $WARN Hikvision SADP GUI — verificar manualmente"
-fi
+PERF_STATUS=$(powerprofilesctl get 2>/dev/null || echo "no disponible")
+log "  ${INFO} Perfil de energía actual: $PERF_STATUS"
 
 WAYLAND_STATUS=$(grep "WaylandEnable" /etc/gdm3/custom.conf 2>/dev/null | head -1 || echo "no encontrado")
 log "  ${INFO} Estado de Wayland en GDM3: $WAYLAND_STATUS"
@@ -354,8 +360,9 @@ separador
 log "\n${VERDE}${NEGRITA}  ¡Proceso completado con éxito!${RESET}"
 log "  Log guardado en: $LOG"
 log "\n${WARN} PRÓXIMOS PASOS MANUALES:"
-log "  1. Reiniciar el equipo (para aplicar el cambio de Wayland a Xorg)"
+log "  1. Reiniciar el equipo (para aplicar la transición de Wayland a Xorg, Tema Oscuro y Perfil de Rendimiento)"
 log "  2. Configurar contraseñas de acceso no atendido en AnyDesk, TeamViewer y RustDesk"
 log "  3. Anotar los IDs de conexión en la planilla de inventario"
 log "  4. Realizar prueba de conexión remota antes de entregar el equipo"
 separador
+
