@@ -14,6 +14,7 @@ Suite de automatización para la instalación, actualización y aprovisionamient
 | **Hikvision SADP GUI** | Última release [`.deb` nativo](https://github.com/Mnxx29/Hikvision-SADP-GUI-Linux/releases) (`v1.0.5+`) | Diagnóstico Cámaras IP |
 | **Google Chrome** | Oficial Estable | Navegador Web |
 | **VLC Media Player** | Repositorio Oficial `apt` | Reproductor Multimedia |
+| **OpenSSH Server** | Repositorio Oficial `apt` | Acceso Remoto SSH |
 
 ---
 
@@ -64,7 +65,7 @@ sadp-gui
 ## 📋 Fases del Aprovisionamiento Automatizado
 
 1. **Sincronización Git**: Auto-actualización del código del script desde el repositorio remoto.
-2. **FASE 0 — Dependencias Base**: Habilitación de repositorios `universe`/`multiverse` e instalación de utilidades clave (`python3-pyqt6`, `iproute2`, `power-profiles-daemon`, `dconf-cli`, `ufw`, `vlc`, `git`, `curl`, etc.).
+2. **FASE 0 — Dependencias Base y SSH**: Habilitación de repositorios `universe`/`multiverse`, instalación de utilidades clave (`python3-pyqt6`, `iproute2`, `openssh-server`, `power-profiles-daemon`, `dconf-cli`, `ufw`, `vlc`, `curl`, etc.), activación del servicio SSH y permiso `ufw allow ssh`.
 3. **FASE 1 — Actualización Base**: Ejecución de `apt update` y `apt full-upgrade` con reporte de progreso en tiempo real.
 4. **FASE 2 — Instalación de Programas**: Limpieza preventiva de RustDesk (paquete instalado y `.deb` antiguos), migración de instalaciones manuales previas de SADP y despliegue individualizado de paquetes `.deb` (incluyendo la última versión nativa de **Hikvision SADP GUI**, cuyo instalador configura automáticamente `rp_filter=2` y reglas UFW si el firewall está activo).
 5. **FASE 3 — Sincronización Nube**: Actualización inmediata de repositorios agregados y limpieza de temporales.

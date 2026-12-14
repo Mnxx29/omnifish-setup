@@ -55,8 +55,18 @@ add-apt-repository multiverse -y 2>&1 | tee -a "$LOG" >/dev/null || true
 log "  → [2/3] Actualizando listas de paquetes de Ubuntu (apt update)... (esto puede demorar unos momentos)"
 apt update -y 2>&1 | tee -a "$LOG" | grep --line-buffered -E "Get:|Hit:|Ign:|Err:|Obteniendo|Leyendo" || true
 
-log "  → [3/3] Instalando utilidades base, PyQt6, iproute2, power-profiles-daemon, dconf-cli, UFW y VLC..."
-apt install -y software-properties-common git curl wget gpg ca-certificates lsb-release net-tools iproute2 python3-pyqt6 libcanberra-gtk-module libcanberra-gtk3-module libgconf-2-4 vlc power-profiles-daemon dconf-cli ufw 2>&1 | tee -a "$LOG" | grep --line-buffered -E "upgraded|installed|removed|Desempaquetando|Configurando|^Err" || true
+log "  → [3/3] Instalando utilidades base, PyQt6, iproute2, OpenSSH, power-profiles-daemon, dconf-cli, UFW y VLC..."
+apt install -y software-properties-common curl wget gpg ca-certificates lsb-release net-tools iproute2 python3-pyqt6 libcanberra-gtk-module libcanberra-gtk3-module vlc power-profiles-daemon dconf-cli ufw openssh-server 2>&1 | tee -a "$LOG" | grep --line-buffered -E "upgraded|installed|removed|Desempaquetando|Configurando|^Err|^E:" || true
+
+log "  → Configurando servicio SSH y permiso en firewall (UFW)..."
+if systemctl list-unit-files ssh.service &>/dev/null; then
+    systemctl enable --now ssh 2>&1 | tee -a "$LOG" || true
+elif systemctl list-unit-files ssh.socket &>/dev/null; then
+    systemctl enable --now ssh.socket 2>&1 | tee -a "$LOG" || true
+fi
+if command -v ufw &>/dev/null; then
+    ufw allow ssh 2>&1 | tee -a "$LOG" || true
+fi
 
 log "$OK FASE 0 completada."
 
@@ -465,8 +475,8 @@ separador
 log "\n${NEGRITA}  RESUMEN DE INSTALACIÓN${RESET}"
 separador
 
-PROGRAMAS=("anydesk" "teamviewer" "ipscan" "hikvision-sadp-gui" "google-chrome-stable" "vlc")
-NOMBRES=("AnyDesk" "TeamViewer" "Angry IP Scanner" "Hikvision SADP GUI" "Google Chrome" "VLC Media Player")
+PROGRAMAS=("anydesk" "teamviewer" "ipscan" "hikvision-sadp-gui" "google-chrome-stable" "vlc" "openssh-server")
+NOMBRES=("AnyDesk" "TeamViewer" "Angry IP Scanner" "Hikvision SADP GUI" "Google Chrome" "VLC Media Player" "OpenSSH Server")
 
 for i in "${!PROGRAMAS[@]}"; do
     log "  → Comprobando estado de ${NOMBRES[$i]}..."
@@ -483,6 +493,9 @@ log "  ${INFO} Perfil de energía actual: $PERF_STATUS"
 
 WAYLAND_STATUS=$(grep "WaylandEnable" /etc/gdm3/custom.conf 2>/dev/null | head -1 || echo "no encontrado")
 log "  ${INFO} Estado de Wayland en GDM3: $WAYLAND_STATUS"
+
+SSH_STATUS=$(systemctl is-active ssh 2>/dev/null || systemctl is-active ssh.socket 2>/dev/null || echo "no disponible")
+log "  ${INFO} Estado del servicio SSH: $SSH_STATUS"
 
 separador
 log "\n${VERDE}${NEGRITA}  ¡Proceso completado con éxito!${RESET}"
