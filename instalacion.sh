@@ -55,8 +55,8 @@ add-apt-repository multiverse -y 2>&1 | tee -a "$LOG" >/dev/null || true
 log "  → [2/3] Actualizando listas de paquetes de Ubuntu (apt update)... (esto puede demorar unos momentos)"
 apt update -y 2>&1 | tee -a "$LOG" | grep --line-buffered -E "Get:|Hit:|Ign:|Err:|Obteniendo|Leyendo" || true
 
-log "  → [3/3] Instalando utilidades base, power-profiles-daemon, dconf-cli, UFW y VLC..."
-apt install -y software-properties-common git curl wget gpg ca-certificates lsb-release net-tools libcanberra-gtk-module libcanberra-gtk3-module libgconf-2-4 vlc power-profiles-daemon dconf-cli ufw 2>&1 | tee -a "$LOG" | grep --line-buffered -E "upgraded|installed|removed|Desempaquetando|Configurando|^Err" || true
+log "  → [3/3] Instalando utilidades base, PyQt6, iproute2, power-profiles-daemon, dconf-cli, UFW y VLC..."
+apt install -y software-properties-common git curl wget gpg ca-certificates lsb-release net-tools iproute2 python3-pyqt6 libcanberra-gtk-module libcanberra-gtk3-module libgconf-2-4 vlc power-profiles-daemon dconf-cli ufw 2>&1 | tee -a "$LOG" | grep --line-buffered -E "upgraded|installed|removed|Desempaquetando|Configurando|^Err" || true
 
 log "$OK FASE 0 completada."
 
@@ -86,17 +86,129 @@ log "\n${INFO} FASE 2: Instalando programas desde la carpeta .deb..."
 DEB_DIR="$SCRIPT_DIR/programas"
 mkdir -p "$DEB_DIR"
 
+# ── Limpieza de seguridad: eliminar RustDesk (paquete instalado y .deb antiguos) ──
+shopt -s nullglob nocaseglob
+OLD_RUSTDESK_DEBS=("$DEB_DIR"/*rustdesk*.deb)
+shopt -u nullglob nocaseglob
+if [ ${#OLD_RUSTDESK_DEBS[@]} -gt 0 ]; then
+    log "  ${WARN} Eliminando instaladores antiguos de RustDesk en 'programas/' por política de seguridad..."
+    rm -f "${OLD_RUSTDESK_DEBS[@]}"
+fi
+
+if dpkg-query -W -f='${Status}' rustdesk 2>/dev/null | grep -q "install ok installed"; then
+    log "  ${WARN} RustDesk detectado en el equipo. Desinstalando por política de seguridad..."
+    systemctl stop rustdesk 2>/dev/null || true
+    systemctl disable rustdesk 2>/dev/null || true
+    apt purge -y rustdesk 2>&1 | tee -a "$LOG" | grep --line-buffered -E "removed|Purging|Purgando|^Err" || true
+    log "  $OK RustDesk eliminado del sistema."
+fi
+
+# ── Migración: limpiar instalación manual previa de Hikvision SADP si existe ──
+if [ -d "/opt/hikvision-sadp-gui" ] || { [ -f "/usr/local/bin/sadp-gui" ] && grep -q "/opt/hikvision-sadp-gui" "/usr/local/bin/sadp-gui" 2>/dev/null; }; then
+    log "  ${INFO} Limpiando instalación manual previa de Hikvision SADP para migrar al paquete .deb nativo..."
+    rm -f /usr/local/bin/sadp-gui /etc/sysctl.d/99-sadp.conf /usr/share/applications/sadp-gui.desktop
+    rm -rf /opt/hikvision-sadp-gui
+    log "  $OK Restos de la instalación manual previa eliminados."
+fi
+
 GITHUB_REPO="mnxx29/omnifish-setup"
 RELEASE_URL="https://github.com/$GITHUB_REPO/releases/latest/download"
 
-# Matriz de paquetes: "archivo.deb|url_github_release|url_oficial_directa"
+# ── Resolución automática de la última versión de Hikvision SADP GUI para Ubuntu ──
+SADP_REPO="Mnxx29/Hikvision-SADP-GUI-Linux"
+SADP_FALLBACK_VER="1.0.5"
+SADP_DEB_FILE="hikvision-sadp-gui_${SADP_FALLBACK_VER}_amd64.deb"
+SADP_OFFICIAL_URL="https://github.com/$SADP_REPO/releases/download/v${SADP_FALLBACK_VER}/${SADP_DEB_FILE}"
+SADP_SHA256_URL="https://github.com/$SADP_REPO/releases/download/v${SADP_FALLBACK_VER}/SHA256SUMS.txt"
+
+log "  → Consultando última versión de Hikvision SADP GUI en GitHub ($SADP_REPO)..."
+SADP_RELEASE_JSON=""
+if command -v curl &>/dev/null; then
+    SADP_RELEASE_JSON=$(curl -fsSL --connect-timeout 10 --max-time 15 "https://api.github.com/repos/$SADP_REPO/releases/latest" 2>/dev/null || true)
+elif command -v wget &>/dev/null; then
+    SADP_RELEASE_JSON=$(wget -q --timeout=10 -O - "https://api.github.com/repos/$SADP_REPO/releases/latest" 2>/dev/null || true)
+fi
+
+if [ -n "$SADP_RELEASE_JSON" ]; then
+    DETECTED_SADP_URL=$(printf '%s\n' "$SADP_RELEASE_JSON" | grep -ioE 'https://github\.com/Mnxx29/Hikvision-SADP-GUI-Linux/releases/download/[^"]+/hikvision-sadp-gui_[^"]+_amd64\.deb' | head -n 1 || true)
+    if [ -n "$DETECTED_SADP_URL" ]; then
+        SADP_OFFICIAL_URL="$DETECTED_SADP_URL"
+        SADP_DEB_FILE=$(basename "$DETECTED_SADP_URL")
+        SADP_SHA256_URL="${DETECTED_SADP_URL%/*}/SHA256SUMS.txt"
+        log "  $OK Última release detectada de Hikvision SADP GUI: $SADP_DEB_FILE"
+    else
+        log "  ${WARN} No se pudo extraer el paquete .deb desde la API de GitHub. Usando respaldo: $SADP_DEB_FILE"
+    fi
+else
+    shopt -s nullglob
+    LOCAL_SADP_DEBS=("$DEB_DIR"/hikvision-sadp-gui_*_amd64.deb)
+    shopt -u nullglob
+    if [ ${#LOCAL_SADP_DEBS[@]} -gt 0 ]; then
+        LATEST_LOCAL_SADP=$(printf '%s\n' "${LOCAL_SADP_DEBS[@]}" | sort -V | tail -n 1)
+        if dpkg-deb -I "$LATEST_LOCAL_SADP" &>/dev/null; then
+            SADP_DEB_FILE=$(basename "$LATEST_LOCAL_SADP")
+            log "  ${INFO} Sin acceso a la API de GitHub. Se usará el paquete local detectado: $SADP_DEB_FILE"
+        else
+            log "  ${WARN} Sin acceso a la API de GitHub y el paquete local de SADP está dañado. Usando respaldo: $SADP_DEB_FILE"
+        fi
+    else
+        log "  ${WARN} Sin acceso a la API de GitHub. Se intentará descargar la versión de respaldo: $SADP_DEB_FILE"
+    fi
+fi
+
+# Matriz de paquetes: "archivo.deb|url_primaria|url_respaldo"
 PAQUETES=(
     "anydesk_8.0.4-1_amd64.deb|$RELEASE_URL/anydesk_8.0.4-1_amd64.deb|https://download.anydesk.com/linux/anydesk_8.0.4-1_amd64.deb"
     "google-chrome-stable_current_amd64.deb|$RELEASE_URL/google-chrome-stable_current_amd64.deb|https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb"
     "ipscan_3.9.3_amd64.deb|$RELEASE_URL/ipscan_3.9.3_amd64.deb|https://github.com/angryip/ipscan/releases/download/3.9.3/ipscan_3.9.3_amd64.deb"
-    "rustdesk-1.4.9-x86_64.deb|$RELEASE_URL/rustdesk-1.4.9-x86_64.deb|https://github.com/rustdesk/rustdesk/releases/download/1.4.9/rustdesk-1.4.9-x86_64.deb"
+    "$SADP_DEB_FILE|$SADP_OFFICIAL_URL|$RELEASE_URL/$SADP_DEB_FILE"
     "teamviewer_15.81.2_amd64.deb|$RELEASE_URL/teamviewer_15.81.2_amd64.deb|https://download.teamviewer.com/download/linux/teamviewer_amd64.deb"
 )
+
+describir_fuente() {
+    local url="$1"
+    if [[ "$url" == *"github.com/$SADP_REPO"* ]]; then
+        echo "GitHub Release ($SADP_REPO)"
+    elif [[ "$url" == *"github.com/$GITHUB_REPO"* ]]; then
+        echo "GitHub Release ($GITHUB_REPO)"
+    else
+        echo "servidor oficial del proveedor"
+    fi
+}
+
+verificar_sha256_sadp() {
+    local deb_path="$1"
+    local deb_name
+    deb_name=$(basename "$deb_path")
+    local sums_content=""
+
+    if command -v curl &>/dev/null; then
+        sums_content=$(curl -fsSL --connect-timeout 10 --max-time 15 "$SADP_SHA256_URL" 2>/dev/null || true)
+    elif command -v wget &>/dev/null; then
+        sums_content=$(wget -q --timeout=10 -O - "$SADP_SHA256_URL" 2>/dev/null || true)
+    fi
+
+    if [ -z "$sums_content" ]; then
+        return 0
+    fi
+
+    local expected_hash
+    expected_hash=$(printf '%s\n' "$sums_content" | awk -v f="$deb_name" '$2 == f || $2 == "*"f {print $1; exit}')
+    if [ -z "$expected_hash" ]; then
+        return 0
+    fi
+
+    local actual_hash
+    actual_hash=$(sha256sum "$deb_path" | awk '{print $1}')
+    if [ "$actual_hash" = "$expected_hash" ]; then
+        log "    $OK Integridad SHA256 verificada para $deb_name"
+        return 0
+    else
+        log "    ${ERR} Error de integridad SHA256 para $deb_name (esperado: $expected_hash, obtenido: $actual_hash). Eliminando archivo..."
+        rm -f "$deb_path"
+        return 1
+    fi
+}
 
 descargar_deb() {
     local pkg_file="$1"
@@ -137,21 +249,25 @@ descargar_deb() {
         fi
     }
 
-    # Intento 1: GitHub Releases del proyecto Omnifish
+    # Intento 1: Fuente primaria
     if [ -n "$primary_url" ]; then
-        log "    → Descargando desde GitHub Release ($GITHUB_REPO)..."
+        log "    → Descargando desde $(describir_fuente "$primary_url")..."
         if probar_descarga "$primary_url"; then
-            log "    $OK Descargado con éxito: $pkg_file"
-            return 0
+            if [ "$pkg_file" != "$SADP_DEB_FILE" ] || verificar_sha256_sadp "$dest"; then
+                log "    $OK Descargado con éxito: $pkg_file"
+                return 0
+            fi
         fi
     fi
 
-    # Intento 2: Servidores oficiales del proveedor
+    # Intento 2: Fuente de respaldo
     if [ -n "$fallback_url" ]; then
-        log "    ${WARN} Release no disponible en GitHub. Intentando servidor oficial del proveedor..."
+        log "    ${WARN} Fuente primaria no disponible. Intentando $(describir_fuente "$fallback_url")..."
         if probar_descarga "$fallback_url"; then
-            log "    $OK Descargado con éxito desde proveedor oficial: $pkg_file"
-            return 0
+            if [ "$pkg_file" != "$SADP_DEB_FILE" ] || verificar_sha256_sadp "$dest"; then
+                log "    $OK Descargado con éxito desde $(describir_fuente "$fallback_url"): $pkg_file"
+                return 0
+            fi
         fi
     fi
 
@@ -168,6 +284,18 @@ for item in "${PAQUETES[@]}"; do
     descargar_deb "$pkg_file" "$primary_url" "$fallback_url" || true
     ((PKG_INDEX++))
 done
+
+# Si se obtuvo la versión objetivo de Hikvision SADP, eliminar versiones .deb más antiguas en programas/
+if [ -f "$DEB_DIR/$SADP_DEB_FILE" ]; then
+    shopt -s nullglob
+    for old_sadp in "$DEB_DIR"/hikvision-sadp-gui_*_amd64.deb; do
+        if [ "$(basename "$old_sadp")" != "$SADP_DEB_FILE" ]; then
+            log "  ${INFO} Eliminando versión antigua local de SADP: $(basename "$old_sadp")"
+            rm -f "$old_sadp"
+        fi
+    done
+    shopt -u nullglob
+fi
 
 shopt -s nullglob
 DEBS=("$DEB_DIR"/*.deb)
@@ -222,7 +350,7 @@ log "        (Por favor espera mientras se descargan e instalan las últimas ver
 apt full-upgrade -y 2>&1 | tee -a "$LOG" | grep --line-buffered -E "upgraded|installed|removed|Desempaquetando|Configurando|^Err" || true
 
 log "  → [3/5] Forzando actualización explícita de aplicaciones recién instaladas..."
-apt install -y --only-upgrade google-chrome-stable teamviewer anydesk rustdesk ipscan vlc 2>&1 | tee -a "$LOG" | grep --line-buffered -E "upgraded|installed|removed|^Err" || true
+apt install -y --only-upgrade google-chrome-stable teamviewer anydesk ipscan vlc 2>&1 | tee -a "$LOG" | grep --line-buffered -E "upgraded|installed|removed|^Err" || true
 
 log "  → [4/5] Cierre final y verificación de dependencias (apt install -fy)..."
 apt install -fy 2>&1 | tee -a "$LOG" | tail -3
@@ -337,8 +465,8 @@ separador
 log "\n${NEGRITA}  RESUMEN DE INSTALACIÓN${RESET}"
 separador
 
-PROGRAMAS=("anydesk" "teamviewer" "rustdesk" "ipscan" "google-chrome-stable" "vlc")
-NOMBRES=("AnyDesk" "TeamViewer" "RustDesk" "Angry IP Scanner" "Google Chrome" "VLC Media Player")
+PROGRAMAS=("anydesk" "teamviewer" "ipscan" "hikvision-sadp-gui" "google-chrome-stable" "vlc")
+NOMBRES=("AnyDesk" "TeamViewer" "Angry IP Scanner" "Hikvision SADP GUI" "Google Chrome" "VLC Media Player")
 
 for i in "${!PROGRAMAS[@]}"; do
     log "  → Comprobando estado de ${NOMBRES[$i]}..."
@@ -361,7 +489,7 @@ log "\n${VERDE}${NEGRITA}  ¡Proceso completado con éxito!${RESET}"
 log "  Log guardado en: $LOG"
 log "\n${WARN} PRÓXIMOS PASOS MANUALES:"
 log "  1. Reiniciar el equipo (para aplicar la transición de Wayland a Xorg, Tema Oscuro y Perfil de Rendimiento)"
-log "  2. Configurar contraseñas de acceso no atendido en AnyDesk, TeamViewer y RustDesk"
+log "  2. Configurar contraseñas de acceso no atendido en AnyDesk y TeamViewer"
 log "  3. Anotar los IDs de conexión en la planilla de inventario"
 log "  4. Realizar prueba de conexión remota antes de entregar el equipo"
 separador
